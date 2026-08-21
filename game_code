@@ -1,0 +1,1547 @@
+import React, { useState, useEffect } from 'react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getAuth, 
+  onAuthStateChanged, 
+  signInAnonymously, 
+  signInWithCustomToken
+} from 'firebase/auth';
+import { 
+  getFirestore, 
+  doc, 
+  setDoc, 
+  getDoc,
+  deleteDoc,
+  onSnapshot,
+  collection
+} from 'firebase/firestore';
+import { 
+  Home, Gamepad2, Swords, Award, Trophy, Medal, Crown, Sparkles,
+  Flame, Ghost, Timer, BrainCircuit, AlertCircle, Key, Unlock, 
+  Type, Languages, LogOut, UserCircle2, Loader2, ShieldCheck,
+  Bomb, Gem, FlaskConical, Star, Vault, Shield, ArrowUp, ArrowDown, 
+  Check, Pickaxe, User, Zap, Rocket, Heart, BarChart3, Map, Skull, 
+  Activity, HeartPulse, X
+} from 'lucide-react';
+
+// --- Firebase Initialization ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+export default function App() {
+  // --- Auth & DB State ---
+  const [appUser, setAppUser] = useState(null); 
+  const [loggedInProfile, setLoggedInProfile] = useState(null); 
+  
+  const [authLoading, setAuthLoading] = useState(true);
+  const [dbLoaded, setDbLoaded] = useState(false);
+  
+  const [authMode, setAuthMode] = useState('login'); 
+  const [authForm, setAuthForm] = useState({ username: '', password: '' });
+  const [authError, setAuthError] = useState('');
+
+  // --- Game State ---
+  const [activeTab, setActiveTab] = useState('home');
+  const [mineois, setMineois] = useState(0);
+  const [avatar, setAvatar] = useState({ icon: 'UserCircle2', color: 'bg-indigo-500' });
+  const [leaderboard, setLeaderboard] = useState([]);
+  
+  // --- PvP Battles State ---
+  const [battles, setBattles] = useState([]);
+
+  // 1. Initial Background Authentication Hook
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (e) {
+        console.error("Auth init error:", e);
+      }
+    };
+    initAuth();
+
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setAppUser(currentUser);
+      setAuthLoading(false);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // 2. Custom Game Profile Sync Hook
+  useEffect(() => {
+    if (!appUser || !loggedInProfile) {
+      setDbLoaded(false);
+      return;
+    }
+
+    const playerRef = doc(db, 'artifacts', appId, 'public', 'data', 'players', loggedInProfile);
+    
+    const unsubscribe = onSnapshot(playerRef, (docSnap) => {
+      if (docSnap.exists()) {
+        const data = docSnap.data();
+        setMineois(data.mineois || 0);
+        if (data.avatar) setAvatar(data.avatar);
+      }
+      setDbLoaded(true);
+    }, (error) => {
+      console.error("Firestore sync error:", error);
+    });
+
+    return () => unsubscribe();
+  }, [appUser, loggedInProfile]);
+
+  // 3. Leaderboard & Battles Sync Hook (Fetches live players and live battles)
+  useEffect(() => {
+    if (!dbLoaded || !loggedInProfile) return;
+
+    // Listen to Players
+    const playersColRef = collection(db, 'artifacts', appId, 'public', 'data', 'players');
+    const unsubPlayers = onSnapshot(playersColRef, (snapshot) => {
+      const playersData = snapshot.docs.map(doc => ({
+        username: doc.id,
+        mineois: doc.data().mineois || 0,
+        avatar: doc.data().avatar || { icon: 'UserCircle2', color: 'bg-slate-400' }
+      }));
+      playersData.sort((a, b) => b.mineois - a.mineois);
+      setLeaderboard(playersData);
+    });
+
+    // Listen to Live Battles
+    const battlesColRef = collection(db, 'artifacts', appId, 'public', 'data', 'battles');
+    const unsubBattles = onSnapshot(battlesColRef, (snapshot) => {
+      const bData = snapshot.docs.map(d => ({id: d.id, ...d.data()}));
+      setBattles(bData);
+    });
+
+    return () => {
+      unsubPlayers();
+      unsubBattles();
+    };
+  }, [dbLoaded, loggedInProfile]);
+
+  // --- Custom Authentication Actions ---
+  const handleAuthSubmit = async (e) => {
+    e.preventDefault();
+    setAuthError('');
+    
+    if (!appUser) {
+      setAuthError('Connecting to server, please wait...');
+      return;
+    }
+
+    const cleanUsername = authForm.username.trim().toLowerCase();
+    if (!cleanUsername || authForm.password.length < 4) {
+      setAuthError('Username required, and password must be at least 4 characters.');
+      return;
+    }
+    if (!/^[a-z0-9]+$/.test(cleanUsername)) {
+      setAuthError('Username can only contain letters and numbers.');
+      return;
+    }
+
+    // --- EXCLUSIVE ARIA ACCOUNT LOGIC ---
+    if (cleanUsername === 'aria') {
+      if (authForm.password === 'mineois') {
+        const playerRef = doc(db, 'artifacts', appId, 'public', 'data', 'players', 'aria');
+        const docSnap = await getDoc(playerRef);
+        if (!docSnap.exists()) {
+          await setDoc(playerRef, { password: 'mineois', mineois: 0, avatar: { icon: 'LetterA', color: 'bg-rose-500' } });
+        }
+        setLoggedInProfile('aria');
+        return;
+      } else {
+        setAuthError('Incorrect password for the special account.');
+        return;
+      }
+    }
+
+    const playerRef = doc(db, 'artifacts', appId, 'public', 'data', 'players', cleanUsername);
+
+    try {
+      const docSnap = await getDoc(playerRef);
+      if (authMode === 'register') {
+        if (docSnap.exists()) {
+          setAuthError('Username already taken! Try another one.');
+        } else {
+          await setDoc(playerRef, { password: authForm.password, mineois: 0, avatar: { icon: 'UserCircle2', color: 'bg-indigo-500' } });
+          setLoggedInProfile(cleanUsername);
+        }
+      } else {
+        if (!docSnap.exists()) {
+          setAuthError('Username not found.');
+        } else if (docSnap.data().password !== authForm.password) {
+          setAuthError('Incorrect password.');
+        } else {
+          setLoggedInProfile(cleanUsername);
+        }
+      }
+    } catch (err) {
+      setAuthError("Database error: " + err.message);
+    }
+  };
+
+  const handleLogout = () => {
+    setLoggedInProfile(null);
+    setMineois(0);
+    setActiveTab('home');
+    setAuthForm({ username: '', password: '' });
+  };
+
+  const addMineois = (amount) => {
+    setMineois(prev => {
+      const newTotal = prev + amount;
+      if (appUser && loggedInProfile) {
+        const playerRef = doc(db, 'artifacts', appId, 'public', 'data', 'players', loggedInProfile);
+        setDoc(playerRef, { mineois: newTotal }, { merge: true });
+      }
+      return newTotal;
+    });
+  };
+
+  const updateAvatar = async (newAvatarObj) => {
+    setAvatar(newAvatarObj);
+    if (appUser && loggedInProfile) {
+      const playerRef = doc(db, 'artifacts', appId, 'public', 'data', 'players', loggedInProfile);
+      await setDoc(playerRef, { avatar: newAvatarObj }, { merge: true });
+    }
+  };
+
+  // ==========================================
+  // AVATAR HELPER
+  // ==========================================
+  const renderAvatarIcon = (iconName, className) => {
+    const icons = {
+      UserCircle2: <UserCircle2 className={className} />,
+      Swords: <Swords className={className} />,
+      Ghost: <Ghost className={className} />,
+      Flame: <Flame className={className} />,
+      ShieldCheck: <ShieldCheck className={className} />,
+      Crown: <Crown className={className} />,
+      Pickaxe: <Pickaxe className={className} />,
+      Gem: <Gem className={className} />,
+      Zap: <Zap className={className} />,
+      Rocket: <Rocket className={className} />,
+      Star: <Star className={className} />,
+      Heart: <Heart className={className} />,
+      LetterA: (
+        <svg viewBox="0 0 24 24" className={className}>
+          <text x="50%" y="50%" dominantBaseline="central" textAnchor="middle" fill="currentColor" fontWeight="900" fontSize="20" fontFamily="sans-serif">A</text>
+        </svg>
+      )
+    };
+    return icons[iconName] || <UserCircle2 className={className} />;
+  };
+
+  const availableColors = [
+    'bg-indigo-500', 'bg-red-500', 'bg-blue-500', 'bg-green-500', 
+    'bg-yellow-500', 'bg-purple-500', 'bg-pink-500', 'bg-orange-500',
+    'bg-cyan-500', 'bg-teal-500', 'bg-stone-600', 'bg-rose-500'
+  ];
+
+  const availableIcons = [
+    'UserCircle2', 'Swords', 'Ghost', 'Flame', 'ShieldCheck', 'Crown', 
+    'Pickaxe', 'Gem', 'Zap', 'Rocket', 'Star', 'Heart'
+  ];
+
+  // ==========================================
+  // MINI-GAME: The Lockpicker
+  // ==========================================
+  const [lockState, setLockState] = useState('idle'); 
+  const [sliderData, setSliderData] = useState({ pos: 0, dir: 1 });
+  const sweetSpot = { start: 40, end: 60 }; 
+
+  const startLockpicker = () => {
+    setLockState('playing');
+    setSliderData({ pos: 0, dir: 1 });
+  };
+
+  useEffect(() => {
+    let interval;
+    if (lockState === 'playing') {
+      interval = setInterval(() => {
+        setSliderData(prev => {
+          let newPos = prev.pos + (4 * prev.dir); 
+          let newDir = prev.dir;
+          if (newPos >= 100) { newPos = 100; newDir = -1; }
+          if (newPos <= 0) { newPos = 0; newDir = 1; }
+          return { pos: newPos, dir: newDir };
+        });
+      }, 40);
+    }
+    return () => clearInterval(interval);
+  }, [lockState]);
+
+  const handlePickLock = () => {
+    if (lockState !== 'playing') return;
+    if (sliderData.pos >= sweetSpot.start && sliderData.pos <= sweetSpot.end) {
+      setLockState('won');
+      addMineois(100);
+      setTimeout(() => setLockState('idle'), 2500);
+    } else {
+      setLockState('failed');
+      setTimeout(() => startLockpicker(), 1500); 
+    }
+  };
+
+  // ==========================================
+  // MINI-GAME: Rune Translator
+  // ==========================================
+  const [runeState, setRuneState] = useState('idle'); 
+  const [currentWord, setCurrentWord] = useState('');
+  const [scrambledWord, setScrambledWord] = useState('');
+  const [userGuess, setUserGuess] = useState('');
+  const runeWords = ['SWORD', 'POTION', 'DRAGON', 'SHIELD', 'MAGIC', 'ARMOR', 'QUEST', 'CASTLE'];
+
+  const startRuneGame = () => {
+    const word = runeWords[Math.floor(Math.random() * runeWords.length)];
+    setCurrentWord(word);
+    let scrambled = word;
+    while (scrambled === word) {
+      scrambled = word.split('').sort(() => 0.5 - Math.random()).join('');
+    }
+    setScrambledWord(scrambled);
+    setUserGuess('');
+    setRuneState('playing');
+  };
+
+  const handleRuneSubmit = (e) => {
+    e.preventDefault();
+    if (runeState !== 'playing' || !userGuess) return;
+    if (userGuess.toUpperCase() === currentWord) {
+      setRuneState('won');
+      addMineois(50);
+      setTimeout(() => setRuneState('idle'), 2500);
+    } else {
+      setRuneState('failed');
+      setTimeout(() => setRuneState('playing'), 1500); 
+    }
+  };
+
+  // ==========================================
+  // MINI-GAME: The Forge
+  // ==========================================
+  const [forgeState, setForgeState] = useState('idle'); 
+  const [sequence, setSequence] = useState([]);
+  const [playerSequence, setPlayerSequence] = useState([]);
+  
+  const forgeColors = [
+    { id: 0, bg: 'bg-red-500', hover: 'hover:bg-red-400' },
+    { id: 1, bg: 'bg-blue-500', hover: 'hover:bg-blue-400' },
+    { id: 2, bg: 'bg-green-500', hover: 'hover:bg-green-400' },
+    { id: 3, bg: 'bg-yellow-500', hover: 'hover:bg-yellow-400' }
+  ];
+
+  const startForge = () => {
+    const newSeq = Array.from({length: 4}, () => Math.floor(Math.random() * 4));
+    setSequence(newSeq);
+    setPlayerSequence([]);
+    setForgeState('showing');
+    setTimeout(() => setForgeState('playing'), 3000);
+  };
+
+  const handleForgeClick = (colorId) => {
+    if (forgeState !== 'playing') return;
+    const newPlayerSeq = [...playerSequence, colorId];
+    setPlayerSequence(newPlayerSeq);
+
+    if (newPlayerSeq[newPlayerSeq.length - 1] !== sequence[newPlayerSeq.length - 1]) {
+      setForgeState('failed');
+      setTimeout(() => setForgeState('idle'), 2000);
+      return;
+    }
+    if (newPlayerSeq.length === sequence.length) {
+      setForgeState('won');
+      addMineois(150);
+      setTimeout(() => setForgeState('idle'), 2000);
+    }
+  };
+
+  // ==========================================
+  // MINI-GAME: The Diamond Mine
+  // ==========================================
+  const [mineState, setMineState] = useState('idle'); 
+  const [mineGrid, setMineGrid] = useState([]);
+  const [diamondsFound, setDiamondsFound] = useState(0);
+
+  const startDiamondMine = () => {
+    let newGrid = Array(16).fill('empty');
+    let placedDiamonds = 0;
+    while(placedDiamonds < 3) {
+      let idx = Math.floor(Math.random() * 16);
+      if(newGrid[idx] === 'empty') { newGrid[idx] = 'diamond'; placedDiamonds++; }
+    }
+    let placedBombs = 0;
+    while(placedBombs < 3) {
+      let idx = Math.floor(Math.random() * 16);
+      if(newGrid[idx] === 'empty') { newGrid[idx] = 'bomb'; placedBombs++; }
+    }
+    
+    setMineGrid(newGrid.map((type, id) => ({ id, type, revealed: false })));
+    setDiamondsFound(0);
+    setMineState('playing');
+  };
+
+  const handleMineClick = (idx) => {
+    if (mineState !== 'playing' || mineGrid[idx].revealed) return;
+    
+    let updatedGrid = [...mineGrid];
+    updatedGrid[idx].revealed = true;
+    setMineGrid(updatedGrid);
+
+    if (updatedGrid[idx].type === 'bomb') {
+      setMineState('failed');
+      setTimeout(() => setMineState('idle'), 3000);
+    } else if (updatedGrid[idx].type === 'diamond') {
+      const newCount = diamondsFound + 1;
+      setDiamondsFound(newCount);
+      if (newCount >= 3) {
+        setMineState('won');
+        addMineois(200);
+        setTimeout(() => setMineState('idle'), 3000);
+      }
+    }
+  };
+
+  // ==========================================
+  // MINI-GAME: The Golden Vault
+  // ==========================================
+  const [safeState, setSafeState] = useState('idle'); 
+  const [safeCode, setSafeCode] = useState([0,0,0]);
+  const [safeGuess, setSafeGuess] = useState([5,5,5]);
+  const [safeAttempts, setSafeAttempts] = useState(0);
+  const [safeFeedback, setSafeFeedback] = useState(null);
+
+  const startSafe = () => {
+    setSafeCode([Math.floor(Math.random()*10), Math.floor(Math.random()*10), Math.floor(Math.random()*10)]);
+    setSafeGuess([5,5,5]);
+    setSafeAttempts(0);
+    setSafeFeedback(null);
+    setSafeState('playing');
+  };
+
+  const updateSafeGuess = (index, change) => {
+    if (safeState !== 'playing') return;
+    setSafeGuess(prev => {
+      const newGuess = [...prev];
+      let val = newGuess[index] + change;
+      if (val > 9) val = 0;
+      if (val < 0) val = 9;
+      newGuess[index] = val;
+      return newGuess;
+    });
+  };
+
+  const checkSafeCode = () => {
+    if (safeState !== 'playing') return;
+    let feedback = [];
+    let correct = 0;
+    
+    safeGuess.forEach((g, i) => {
+      if (g === safeCode[i]) { feedback.push('correct'); correct++; }
+      else if (g < safeCode[i]) { feedback.push('higher'); }
+      else { feedback.push('lower'); }
+    });
+    
+    setSafeFeedback(feedback);
+    
+    if (correct === 3) {
+      setSafeState('won');
+      addMineois(250);
+      setTimeout(() => setSafeState('idle'), 3000);
+    } else if (safeAttempts >= 4) {
+      setSafeState('failed');
+      setTimeout(() => setSafeState('idle'), 3500);
+    } else {
+      setSafeAttempts(a => a + 1);
+    }
+  };
+
+  // ==========================================
+  // NEW MINI-GAME: The Mystic Bridge
+  // ==========================================
+  const [bridgeState, setBridgeState] = useState('idle');
+  const [bridgePath, setBridgePath] = useState([]); 
+  const [currentRow, setCurrentRow] = useState(3);
+  const [bridgeRevealed, setBridgeRevealed] = useState([]); 
+
+  const startBridge = () => {
+    const path = [
+      Math.floor(Math.random() * 3), 
+      Math.floor(Math.random() * 3), 
+      Math.floor(Math.random() * 3), 
+      Math.floor(Math.random() * 3)  
+    ];
+    setBridgePath(path);
+    setCurrentRow(3);
+    setBridgeRevealed([]);
+    setBridgeState('playing');
+  }
+
+  const handleBridgeClick = (r, c) => {
+    if (bridgeState !== 'playing' || r !== currentRow) return;
+
+    const isSafe = bridgePath[r] === c;
+    setBridgeRevealed(prev => [...prev, {r, c, isSafe}]);
+
+    if (isSafe) {
+      if (r === 0) {
+        setBridgeState('won');
+        addMineois(400); 
+        setTimeout(() => setBridgeState('idle'), 3000);
+      } else {
+        setCurrentRow(r - 1);
+      }
+    } else {
+      setBridgeState('failed');
+      setTimeout(() => setBridgeState('idle'), 3000);
+    }
+  }
+
+  // ==========================================
+  // CHALLENGE: Boss Battle (AI)
+  // ==========================================
+  const [bossState, setBossState] = useState('idle'); 
+  const [bossTime, setBossTime] = useState(10);
+  const [bossClicks, setBossClicks] = useState(0);
+  const [bossPos, setBossPos] = useState(0);
+
+  const startBoss = () => {
+    setBossState('active');
+    setBossTime(10);
+    setBossClicks(0);
+    setBossPos(Math.floor(Math.random() * 9));
+  };
+
+  useEffect(() => {
+    let timer;
+    if (bossState === 'active' && bossTime > 0) {
+      timer = setInterval(() => setBossTime(t => t - 1), 1000);
+    } else if (bossState === 'active' && bossTime <= 0) {
+      setBossState('lost');
+      setTimeout(() => setBossState('idle'), 3000);
+    }
+    return () => clearInterval(timer);
+  }, [bossState, bossTime]);
+
+  const handleBossClick = (index) => {
+    if (bossState !== 'active') return;
+    if (index === bossPos) {
+      const newClicks = bossClicks + 1;
+      setBossClicks(newClicks);
+      if (newClicks >= 15) {
+        setBossState('won');
+        addMineois(1000);
+        setBossTime(0);
+        setTimeout(() => setBossState('idle'), 3000);
+      } else {
+        let newPos;
+        do { newPos = Math.floor(Math.random() * 9); } while (newPos === bossPos);
+        setBossPos(newPos);
+      }
+    }
+  };
+
+  // ==========================================
+  // CHALLENGE: The Illusionist's Cards
+  // ==========================================
+  const [cardState, setCardState] = useState('idle');
+  const [cards, setCards] = useState([]);
+  const [flippedIdxs, setFlippedIdxs] = useState([]);
+  const [cardTime, setCardTime] = useState(20);
+
+  const cardSymbols = ['Sword', 'Shield', 'Flask', 'Star'];
+
+  const getCardIcon = (symbol) => {
+    switch(symbol) {
+      case 'Sword': return <Swords className="w-8 h-8 text-indigo-400" />;
+      case 'Shield': return <ShieldCheck className="w-8 h-8 text-green-400" />;
+      case 'Flask': return <FlaskConical className="w-8 h-8 text-pink-400" />;
+      case 'Star': return <Star className="w-8 h-8 text-yellow-400" />;
+      default: return null;
+    }
+  };
+
+  const startCards = () => {
+    let newCards = [...cardSymbols, ...cardSymbols]
+      .sort(() => 0.5 - Math.random())
+      .map((symbol, id) => ({ id, symbol, revealed: false, matched: false }));
+    
+    setCards(newCards);
+    setFlippedIdxs([]);
+    setCardTime(20);
+    setCardState('playing');
+  };
+
+  useEffect(() => {
+    let timer;
+    if (cardState === 'playing' && cardTime > 0) {
+      timer = setInterval(() => setCardTime(t => t - 1), 1000);
+    } else if (cardState === 'playing' && cardTime <= 0) {
+      setCardState('lost');
+      setTimeout(() => setCardState('idle'), 3000);
+    }
+    return () => clearInterval(timer);
+  }, [cardState, cardTime]);
+
+  const handleCardClick = (idx) => {
+    if (cardState !== 'playing' || flippedIdxs.length >= 2 || cards[idx].revealed || cards[idx].matched) return;
+
+    const newFlipped = [...flippedIdxs, idx];
+    setFlippedIdxs(newFlipped);
+
+    const updatedCards = cards.map((c, i) => i === idx ? { ...c, revealed: true } : c);
+    setCards(updatedCards);
+
+    if (newFlipped.length === 2) {
+      const [first, second] = newFlipped;
+      if (updatedCards[first].symbol === updatedCards[second].symbol) {
+        setTimeout(() => {
+          setCards(prev => prev.map((c, i) => newFlipped.includes(i) ? { ...c, matched: true, revealed: true } : c));
+          setFlippedIdxs([]);
+        }, 500);
+      } else {
+        setTimeout(() => {
+          setCards(prev => prev.map((c, i) => newFlipped.includes(i) ? { ...c, revealed: false } : c));
+          setFlippedIdxs([]);
+        }, 800);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (cardState === 'playing' && cards.length > 0 && cards.every(c => c.matched)) {
+      setCardState('won');
+      addMineois(600);
+      setTimeout(() => setCardState('idle'), 3000);
+    }
+  }, [cards, cardState]);
+
+  // ==========================================
+  // CHALLENGE: The Dragon's Breath
+  // ==========================================
+  const [dragonState, setDragonState] = useState('idle');
+  const [shieldHealth, setShieldHealth] = useState(100);
+  const [survivalTime, setSurvivalTime] = useState(0);
+
+  const startDragon = () => {
+    setDragonState('active');
+    setShieldHealth(50); 
+    setSurvivalTime(0);
+  };
+
+  useEffect(() => {
+    let timer;
+    if (dragonState === 'active') {
+       timer = setInterval(() => {
+           setShieldHealth(h => {
+               const newH = h - 6; 
+               if (newH <= 0) {
+                   setDragonState('lost');
+                   setTimeout(() => setDragonState('idle'), 3000);
+                   return 0;
+               }
+               return newH;
+           });
+       }, 200); 
+    }
+    return () => clearInterval(timer);
+  }, [dragonState]);
+
+  useEffect(() => {
+     let timer;
+     if (dragonState === 'active') {
+         timer = setInterval(() => {
+             setSurvivalTime(t => {
+                 const newT = t + 1;
+                 if (newT > 0 && newT % 10 === 0) {
+                     addMineois(100);
+                 }
+                 return newT;
+             });
+         }, 1000);
+     }
+     return () => clearInterval(timer);
+     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dragonState]);
+
+  const handleDefend = () => {
+      if (dragonState === 'active') {
+           setShieldHealth(h => Math.min(100, h + 8));
+      }
+  };
+
+  // ==========================================
+  // CHALLENGE: LIVE PvP Gladiator's Arena
+  // ==========================================
+  const currentBattle = battles.find(b => (b.p1 === loggedInProfile || b.p2 === loggedInProfile));
+  const busyPlayers = new Set();
+  battles.forEach(b => {
+    busyPlayers.add(b.p1);
+    busyPlayers.add(b.p2);
+  });
+
+  const challengePlayer = async (opponentUsername) => {
+    const battleId = `battle_${Date.now()}`;
+    const battleRef = doc(db, 'artifacts', appId, 'public', 'data', 'battles', battleId);
+    await setDoc(battleRef, {
+      p1: loggedInProfile,
+      p2: opponentUsername,
+      p1Hp: 100,
+      p2Hp: 100,
+      turn: 'p1', 
+      log: 'Battle started! Challenger attacks first.',
+      status: 'pending',
+      winner: null
+    });
+  };
+
+  const acceptChallenge = async () => {
+    if (!currentBattle) return;
+    const battleRef = doc(db, 'artifacts', appId, 'public', 'data', 'battles', currentBattle.id);
+    await setDoc(battleRef, { status: 'active', log: 'Challenge Accepted! Fight!' }, { merge: true });
+  };
+
+  const cancelOrLeaveBattle = async () => {
+    if (!currentBattle) return;
+    const battleRef = doc(db, 'artifacts', appId, 'public', 'data', 'battles', currentBattle.id);
+    await deleteDoc(battleRef);
+  };
+
+  const handlePvPAction = async (action) => {
+    if (!currentBattle || currentBattle.status !== 'active') return;
+    
+    const isP1 = currentBattle.p1 === loggedInProfile;
+    const myTurn = isP1 ? currentBattle.turn === 'p1' : currentBattle.turn === 'p2';
+    if (!myTurn) return;
+
+    let dmg = 0, heal = 0, msg = '';
+    if (action === 'attack') {
+        dmg = Math.floor(Math.random() * 11) + 10; 
+        msg = `${loggedInProfile} dealt ${dmg} dmg.`;
+    } else if (action === 'heavy') {
+        if (Math.random() > 0.5) {
+            dmg = Math.floor(Math.random() * 16) + 20; 
+            msg = `Heavy hit! ${loggedInProfile} dealt ${dmg} dmg.`;
+        } else {
+            msg = `${loggedInProfile} swung heavy and missed!`;
+        }
+    } else if (action === 'heal') {
+        heal = Math.floor(Math.random() * 16) + 15; 
+        msg = `${loggedInProfile} healed ${heal} HP.`;
+    }
+
+    let newP1Hp = currentBattle.p1Hp;
+    let newP2Hp = currentBattle.p2Hp;
+
+    if (isP1) {
+        newP1Hp = Math.min(100, newP1Hp + heal);
+        newP2Hp = Math.max(0, newP2Hp - dmg);
+    } else {
+        newP2Hp = Math.min(100, newP2Hp + heal);
+        newP1Hp = Math.max(0, newP1Hp - dmg);
+    }
+
+    let newStatus = 'active';
+    let winner = null;
+    if (newP1Hp === 0) { 
+        newStatus = 'finished'; 
+        winner = currentBattle.p2; 
+        msg += ` ${currentBattle.p2} is victorious!`; 
+    } else if (newP2Hp === 0) { 
+        newStatus = 'finished'; 
+        winner = currentBattle.p1; 
+        msg += ` ${currentBattle.p1} is victorious!`; 
+    }
+
+    const battleRef = doc(db, 'artifacts', appId, 'public', 'data', 'battles', currentBattle.id);
+    await setDoc(battleRef, {
+        p1Hp: newP1Hp,
+        p2Hp: newP2Hp,
+        turn: isP1 ? 'p2' : 'p1',
+        log: msg,
+        status: newStatus,
+        winner: winner
+    }, { merge: true });
+
+    if (winner === loggedInProfile) {
+        addMineois(1000);
+    }
+  };
+
+  // ==========================================
+  // CERTIFICATES
+  // ==========================================
+  const certificates = [
+    { name: 'Bronze', threshold: 1000, icon: <Medal className="w-8 h-8 text-orange-700" />, color: 'bg-orange-100 border-orange-300 text-orange-800' },
+    { name: 'Gold', threshold: 2000, icon: <Trophy className="w-8 h-8 text-yellow-600" />, color: 'bg-yellow-100 border-yellow-400 text-yellow-800' },
+    { name: 'Diamond', threshold: 5000, icon: <Sparkles className="w-8 h-8 text-cyan-500" />, color: 'bg-cyan-100 border-cyan-400 text-cyan-800' },
+    { name: 'Legend', threshold: 10000, icon: <Crown className="w-8 h-8 text-purple-600" />, color: 'bg-purple-100 border-purple-400 text-purple-800 shadow-[0_0_15px_rgba(168,85,247,0.5)]' },
+  ];
+
+  const currentLevel = certificates.slice().reverse().find(c => mineois >= c.threshold);
+  const nextLevel = certificates.find(c => mineois < c.threshold);
+
+  const getProgressPercentage = () => {
+    if (!nextLevel) return 100;
+    const previousThreshold = currentLevel ? currentLevel.threshold : 0;
+    const range = nextLevel.threshold - previousThreshold;
+    const progress = mineois - previousThreshold;
+    return Math.min(100, Math.max(0, (progress / range) * 100));
+  };
+
+  // ==========================================
+  // RENDER FLOW
+  // ==========================================
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center">
+        <Loader2 className="w-10 h-10 text-indigo-500 animate-spin mb-4" />
+        <p className="text-slate-500 font-medium">Connecting to Server...</p>
+      </div>
+    );
+  }
+
+  // --- Auth Screen ---
+  if (!loggedInProfile) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="bg-white rounded-3xl shadow-xl w-full max-w-sm overflow-hidden border border-slate-200">
+          <div className="bg-indigo-600 p-8 text-center text-white">
+            <ShieldCheck className="w-12 h-12 mx-auto mb-3 text-indigo-200" />
+            <h1 className="text-2xl font-black tracking-tight">Mineois Master</h1>
+            <p className="text-indigo-200 text-sm mt-1">Save your progress securely</p>
+          </div>
+          
+          <div className="p-6">
+            <div className="flex bg-slate-100 rounded-xl p-1 mb-6">
+              <button onClick={() => { setAuthMode('login'); setAuthError(''); }} className={`flex-1 py-2 text-sm font-bold rounded-lg transition-all ${authMode === 'login' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>Log In</button>
+              <button onClick={() => { setAuthMode('register'); setAuthError(''); }} className={`flex-1 py-2 text-sm font-bold rounded-lg transition-all ${authMode === 'register' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>Sign Up</button>
+            </div>
+
+            <form onSubmit={handleAuthSubmit} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Username</label>
+                <input type="text" value={authForm.username} onChange={e => setAuthForm({...authForm, username: e.target.value})} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 outline-none focus:border-indigo-500 transition-all font-medium" placeholder="Enter a unique username" />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Password</label>
+                <input type="password" value={authForm.password} onChange={e => setAuthForm({...authForm, password: e.target.value})} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 outline-none focus:border-indigo-500 transition-all font-medium" placeholder="Minimum 4 characters" />
+              </div>
+              
+              {authError && (
+                <div className="bg-red-50 text-red-600 text-sm font-medium p-3 rounded-lg border border-red-100 flex items-start gap-2">
+                  <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+                  <p>{authError}</p>
+                </div>
+              )}
+
+              <button type="submit" className="w-full bg-indigo-600 text-white py-3 rounded-xl font-bold hover:bg-indigo-700 active:scale-[0.98] transition-all shadow-md mt-2">
+                {authMode === 'login' ? 'Enter Game' : 'Create Account'}
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!dbLoaded) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center">
+        <Loader2 className="w-10 h-10 text-indigo-500 animate-spin mb-4" />
+        <p className="text-slate-500 font-medium">Syncing {loggedInProfile}'s profile...</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 font-sans text-slate-800 pb-24">
+      {/* Header */}
+      <header className="bg-white shadow-sm sticky top-0 z-10">
+        <div className="max-w-md mx-auto px-4 py-4 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className={`p-2 rounded-lg flex items-center justify-center text-white ${avatar.color}`}>
+              {renderAvatarIcon(avatar.icon, "w-6 h-6")}
+            </div>
+            <div>
+              <h1 className="text-lg font-black text-slate-800 leading-tight">Mineois Master</h1>
+              <p className="text-xs font-bold text-slate-500 flex items-center gap-1">
+                {loggedInProfile}
+              </p>
+            </div>
+          </div>
+          <button onClick={handleLogout} className="text-slate-400 hover:text-red-500 transition-colors p-2" title="Log Out"><LogOut className="w-5 h-5" /></button>
+        </div>
+      </header>
+
+      {/* Main Content Area */}
+      <main className="max-w-md mx-auto p-4 pt-6 space-y-6">
+        
+        {/* HOME TAB */}
+        {activeTab === 'home' && (
+          <div className="animate-in fade-in slide-in-from-bottom-4 duration-500 space-y-6">
+            <div className="bg-gradient-to-br from-indigo-500 to-purple-600 rounded-3xl p-8 text-center text-white shadow-xl shadow-indigo-200 relative overflow-hidden">
+              <Sparkles className="absolute top-4 right-4 w-24 h-24 text-white opacity-10" />
+              <p className="text-indigo-100 font-medium mb-2 uppercase tracking-wider text-sm relative z-10">Total Mineois</p>
+              <h2 className="text-6xl font-black mb-4 tracking-tight relative z-10">{mineois.toLocaleString()}</h2>
+              
+              <div className="bg-white/10 rounded-2xl p-4 backdrop-blur-sm border border-white/20 relative z-10">
+                <div className="flex justify-between text-sm font-medium mb-2">
+                  <span>{currentLevel ? currentLevel.name : 'Beginner'}</span>
+                  <span>{nextLevel ? `${nextLevel.threshold} for ${nextLevel.name}` : 'Max Level!'}</span>
+                </div>
+                <div className="h-3 bg-black/20 rounded-full overflow-hidden">
+                  <div className="h-full bg-white transition-all duration-1000 ease-out rounded-full" style={{ width: `${getProgressPercentage()}%` }} />
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="text-lg font-bold flex items-center gap-2"><Award className="w-5 h-5 text-indigo-500" /> Your Certificates</h3>
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                {certificates.map((cert) => {
+                  const isUnlocked = mineois >= cert.threshold;
+                  return (
+                    <div key={cert.name} className={`relative overflow-hidden rounded-2xl border-2 p-4 flex flex-col items-center justify-center text-center transition-all duration-300 ${isUnlocked ? cert.color : 'bg-slate-100 border-slate-200 text-slate-400 grayscale'}`}>
+                      <div className={`mb-2 p-3 rounded-full ${isUnlocked ? 'bg-white/50' : 'bg-slate-200'}`}>{cert.icon}</div>
+                      <h4 className="font-bold">{cert.name}</h4>
+                      <p className="text-xs font-medium opacity-80 mt-1">{cert.threshold.toLocaleString()} Mineois</p>
+                      {!isUnlocked && (
+                        <div className="absolute inset-0 bg-slate-50/50 backdrop-blur-[1px] flex items-center justify-center">
+                          <div className="bg-slate-800 text-white text-xs px-3 py-1 rounded-full font-semibold shadow-lg flex items-center gap-1">Locked</div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* PROFILE TAB */}
+        {activeTab === 'profile' && (
+          <div className="animate-in fade-in slide-in-from-bottom-4 duration-500 space-y-6">
+            <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-200 text-center">
+              <h2 className="text-xl font-black mb-6">Customize Avatar</h2>
+              
+              <div className="flex justify-center mb-8">
+                <div className={`w-32 h-32 rounded-3xl flex items-center justify-center text-white shadow-xl ${avatar.color} transition-all duration-300`}>
+                   {renderAvatarIcon(avatar.icon, "w-16 h-16")}
+                </div>
+              </div>
+
+              <div className="text-left mb-6">
+                <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-3">1. Select Color</p>
+                <div className="grid grid-cols-6 gap-2">
+                  {availableColors.map(color => (
+                    <button 
+                      key={color}
+                      onClick={() => updateAvatar({ ...avatar, color })}
+                      className={`aspect-square rounded-xl ${color} transition-all ${avatar.color === color ? 'ring-4 ring-offset-2 ring-slate-800 scale-90' : 'hover:scale-105 shadow-sm'}`}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <div className="text-left">
+                <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-3">2. Select Icon</p>
+                <div className="grid grid-cols-4 gap-2">
+                  {availableIcons.map(iconName => (
+                    <button 
+                      key={iconName}
+                      onClick={() => updateAvatar({ ...avatar, icon: iconName })}
+                      className={`aspect-square rounded-xl flex items-center justify-center transition-all ${avatar.icon === iconName ? 'bg-slate-800 text-white shadow-md' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+                    >
+                      {renderAvatarIcon(iconName, "w-6 h-6")}
+                    </button>
+                  ))}
+                  {loggedInProfile === 'aria' && (
+                    <button 
+                      onClick={() => updateAvatar({ ...avatar, icon: 'LetterA' })}
+                      className={`aspect-square rounded-xl flex items-center justify-center transition-all ${avatar.icon === 'LetterA' ? 'bg-slate-800 text-white shadow-md' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+                    >
+                      {renderAvatarIcon('LetterA', "w-6 h-6")}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* LEADERBOARD TAB */}
+        {activeTab === 'leaderboard' && (
+          <div className="animate-in fade-in slide-in-from-bottom-4 duration-500 space-y-4">
+            <div className="bg-indigo-600 p-6 rounded-3xl text-white text-center shadow-xl">
+               <Trophy className="w-12 h-12 mx-auto mb-2 text-yellow-300" />
+               <h2 className="text-2xl font-black">Global Rankings</h2>
+               <p className="text-indigo-200 text-sm mt-1">See how you stack up against others!</p>
+            </div>
+
+            <div className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
+              {leaderboard.length === 0 ? (
+                <div className="p-8 text-center text-slate-500 font-medium">Loading rankings...</div>
+              ) : (
+                leaderboard.map((player, index) => {
+                  const isMe = player.username === loggedInProfile;
+                  const isAdmin = player.username === 'aria';
+                  
+                  let rankColor = "text-slate-400";
+                  if (index === 0) rankColor = "text-yellow-500";
+                  if (index === 1) rankColor = "text-slate-300"; 
+                  if (index === 2) rankColor = "text-orange-400"; 
+                  
+                  return (
+                    <div key={player.username} className={`flex items-center gap-4 p-4 border-b border-slate-100 last:border-0 ${isMe ? 'bg-indigo-50' : ''}`}>
+                      <div className={`w-6 font-black text-center ${rankColor}`}>
+                         #{index + 1}
+                      </div>
+                      <div className={`p-2 rounded-lg text-white shadow-sm ${player.avatar.color}`}>
+                         {renderAvatarIcon(player.avatar.icon, "w-5 h-5")}
+                      </div>
+                      <div className="flex-1 font-bold text-slate-800 flex flex-wrap items-center gap-2">
+                        {player.username} 
+                        {isMe && <span className="text-[10px] uppercase tracking-wider text-indigo-500 bg-indigo-100 px-2 py-0.5 rounded-full">You</span>}
+                        {isAdmin && <span className="text-[10px] uppercase tracking-wider text-rose-600 bg-rose-100 px-2 py-0.5 rounded-full font-black">Admin</span>}
+                      </div>
+                      <div className="font-black text-indigo-600 flex items-center gap-1">
+                        <Sparkles className="w-4 h-4" /> {player.mineois.toLocaleString()}
+                      </div>
+                    </div>
+                  )
+                })
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* MINI-GAMES TAB */}
+        {activeTab === 'games' && (
+          <div className="animate-in fade-in slide-in-from-bottom-4 duration-500 space-y-6">
+            
+            {/* Game 0: Manual Mining (Clicker) */}
+            <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
+              <div className="flex justify-between items-start mb-4">
+                <div>
+                  <h3 className="font-bold text-lg flex items-center gap-2 text-slate-800"><Pickaxe className="w-5 h-5 text-stone-500" /> Manual Mining</h3>
+                  <p className="text-sm text-slate-500">Every click earns you Mineois.</p>
+                </div>
+                <span className="bg-stone-100 text-stone-700 text-xs font-bold px-2 py-1 rounded-md">+1 per click</span>
+              </div>
+              <div className="text-center">
+                <button onClick={() => addMineois(1)} className="w-full bg-stone-100 text-stone-800 border-2 border-stone-300 py-6 rounded-xl font-black hover:bg-stone-200 active:bg-stone-300 active:scale-[0.98] transition-all flex items-center justify-center gap-2 text-xl shadow-sm">
+                  <Pickaxe className="w-6 h-6" /> MINE
+                </button>
+              </div>
+            </div>
+
+            {/* Game 6: The Mystic Bridge */}
+            <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
+              <div className="flex justify-between items-start mb-4">
+                <div>
+                  <h3 className="font-bold text-lg flex items-center gap-2 text-slate-800"><Map className="w-5 h-5 text-emerald-500" /> The Mystic Bridge</h3>
+                  <p className="text-sm text-slate-500">Cross safely! 1 correct step per row.</p>
+                </div>
+                <span className="bg-emerald-100 text-emerald-700 text-xs font-bold px-2 py-1 rounded-md">+400</span>
+              </div>
+
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 mb-4 text-center min-h-[90px] flex flex-col justify-center">
+                {bridgeState === 'idle' && <p className="font-medium text-slate-600">The path is hidden.</p>}
+                {bridgeState === 'playing' && <p className="font-bold text-emerald-600">Choose your next step...</p>}
+                {bridgeState === 'failed' && <p className="font-bold text-red-500">The glass broke! You fell.</p>}
+                {bridgeState === 'won' && <p className="font-bold text-green-500 flex items-center justify-center gap-2"><Sparkles className="w-5 h-5" /> Crossed Safely! +400</p>}
+              </div>
+
+              {bridgeState === 'idle' ? (
+                <button onClick={startBridge} className="w-full bg-emerald-500 text-white py-3 rounded-xl font-bold hover:bg-emerald-600 active:scale-[0.98] transition-all">Step onto Bridge</button>
+              ) : (
+                <div className="grid grid-rows-4 gap-2 max-w-[200px] mx-auto">
+                  {[0, 1, 2, 3].map((r) => (
+                    <div key={r} className="grid grid-cols-3 gap-2">
+                      {[0, 1, 2].map((c) => {
+                        const reveal = bridgeRevealed.find(cell => cell.r === r && cell.c === c);
+                        const isCurrent = r === currentRow;
+                        const isPast = r > currentRow;
+
+                        return (
+                          <button
+                            key={c}
+                            disabled={bridgeState !== 'playing' || !isCurrent}
+                            onClick={() => handleBridgeClick(r, c)}
+                            className={`h-12 rounded-xl border-b-4 transition-all duration-300
+                              ${reveal ? (reveal.isSafe ? 'bg-emerald-500 border-emerald-700' : 'bg-red-500 border-red-700 opacity-50 scale-90') :
+                              isCurrent ? 'bg-indigo-100 hover:bg-indigo-200 border-indigo-300 active:translate-y-1 active:border-b-0 cursor-pointer animate-pulse' :
+                              isPast ? 'bg-emerald-100 border-emerald-200 opacity-50' : 'bg-slate-200 border-slate-300 opacity-50'}`}
+                          >
+                          </button>
+                        )
+                      })}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Game 5: The Golden Vault */}
+            <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
+              <div className="flex justify-between items-start mb-4">
+                <div>
+                  <h3 className="font-bold text-lg flex items-center gap-2 text-slate-800"><Vault className="w-5 h-5 text-yellow-500" /> The Golden Vault</h3>
+                  <p className="text-sm text-slate-500">Crack the 3-digit combination in 5 tries!</p>
+                </div>
+                <span className="bg-yellow-100 text-yellow-700 text-xs font-bold px-2 py-1 rounded-md">+250</span>
+              </div>
+
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 mb-4 text-center min-h-[90px] flex flex-col justify-center">
+                {safeState === 'idle' && <p className="font-medium text-slate-600">The vault is sealed.</p>}
+                {safeState === 'playing' && <p className="font-bold text-slate-800">Attempts left: {5 - safeAttempts}</p>}
+                {safeState === 'failed' && <p className="font-bold text-red-500">Alarms triggered! The code was {safeCode.join('')}.</p>}
+                {safeState === 'won' && <p className="font-bold text-green-500 flex items-center justify-center gap-2"><Sparkles className="w-5 h-5" /> Vault Opened! +250</p>}
+              </div>
+
+              {safeState === 'idle' ? (
+                <button onClick={startSafe} className="w-full bg-yellow-500 text-white py-3 rounded-xl font-bold hover:bg-yellow-600 active:scale-[0.98] transition-all">Approach Vault</button>
+              ) : (
+                <div className="space-y-4">
+                  <div className="flex justify-center gap-4">
+                    {[0,1,2].map((idx) => (
+                      <div key={idx} className="flex flex-col items-center gap-2 bg-white p-2 rounded-xl border border-slate-200 shadow-sm">
+                        <button disabled={safeState !== 'playing'} onClick={() => updateSafeGuess(idx, 1)} className="w-10 h-10 bg-slate-100 rounded-lg hover:bg-slate-200 active:scale-90 flex items-center justify-center disabled:opacity-50"><ArrowUp className="w-5 h-5" /></button>
+                        <div className="text-3xl font-black font-mono w-10 text-center">{safeGuess[idx]}</div>
+                        <button disabled={safeState !== 'playing'} onClick={() => updateSafeGuess(idx, -1)} className="w-10 h-10 bg-slate-100 rounded-lg hover:bg-slate-200 active:scale-90 flex items-center justify-center disabled:opacity-50"><ArrowDown className="w-5 h-5" /></button>
+                        
+                        <div className="h-6 flex items-center justify-center">
+                           {safeFeedback && safeFeedback[idx] === 'higher' && <ArrowUp className="w-4 h-4 text-orange-500" />}
+                           {safeFeedback && safeFeedback[idx] === 'lower' && <ArrowDown className="w-4 h-4 text-blue-500" />}
+                           {safeFeedback && safeFeedback[idx] === 'correct' && <Check className="w-5 h-5 text-green-500" />}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  
+                  <button onClick={checkSafeCode} disabled={safeState !== 'playing'} className="w-full bg-slate-800 text-white py-3 rounded-xl font-bold hover:bg-slate-700 active:scale-[0.98] transition-all disabled:opacity-50">
+                    TEST CODE
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Game 4: The Diamond Mine */}
+            <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
+              <div className="flex justify-between items-start mb-4">
+                <div>
+                  <h3 className="font-bold text-lg flex items-center gap-2 text-slate-800"><Gem className="w-5 h-5 text-cyan-500" /> The Diamond Mine</h3>
+                  <p className="text-sm text-slate-500">Find 3 diamonds. Avoid the 3 bombs!</p>
+                </div>
+                <span className="bg-cyan-100 text-cyan-700 text-xs font-bold px-2 py-1 rounded-md">+200</span>
+              </div>
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 mb-4 text-center">
+                {mineState === 'idle' && <p className="font-medium text-slate-600">Sweep the mine carefully.</p>}
+                {mineState === 'playing' && <p className="font-bold text-cyan-600 flex items-center justify-center gap-2"><Gem className="w-4 h-4" /> Found: {diamondsFound} / 3</p>}
+                {mineState === 'failed' && <p className="font-bold text-red-500 flex items-center justify-center gap-1"><Bomb className="w-4 h-4" /> Boom! You hit a bomb.</p>}
+                {mineState === 'won' && <p className="font-bold text-green-500 flex items-center justify-center gap-2"><Sparkles className="w-5 h-5" /> Mine Cleared! +200</p>}
+              </div>
+              {mineState === 'idle' ? (
+                <button onClick={startDiamondMine} className="w-full bg-cyan-600 text-white py-3 rounded-xl font-bold hover:bg-cyan-700 active:scale-[0.98] transition-all">Start Sweeping</button>
+              ) : (
+                <div className="grid grid-cols-4 gap-2">
+                  {mineGrid.map((cell) => (
+                    <button key={cell.id} disabled={mineState !== 'playing' || cell.revealed} onClick={() => handleMineClick(cell.id)} className={`h-14 rounded-xl flex items-center justify-center transition-all ${!cell.revealed ? 'bg-slate-200 hover:bg-slate-300 shadow-sm border-b-4 border-slate-300 active:scale-95 active:border-b-0 active:translate-y-1' : cell.type === 'bomb' ? 'bg-red-100 border border-red-200' : cell.type === 'diamond' ? 'bg-cyan-100 border border-cyan-200' : 'bg-slate-50 border border-slate-100'}`}>
+                      {cell.revealed && cell.type === 'bomb' && <Bomb className="w-6 h-6 text-red-500 animate-bounce" />}
+                      {cell.revealed && cell.type === 'diamond' && <Gem className="w-6 h-6 text-cyan-500" />}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Game 3: The Forge */}
+            <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
+              <div className="flex justify-between items-start mb-4">
+                <div>
+                  <h3 className="font-bold text-lg flex items-center gap-2 text-slate-800"><Flame className="w-5 h-5 text-orange-500" /> The Enchanter's Forge</h3>
+                  <p className="text-sm text-slate-500">Memorize the 4-color pattern.</p>
+                </div>
+                <span className="bg-orange-100 text-orange-700 text-xs font-bold px-2 py-1 rounded-md">+150</span>
+              </div>
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 mb-4 text-center min-h-[100px] flex flex-col items-center justify-center">
+                {forgeState === 'idle' && <p className="font-medium text-slate-600">Press Start to see the sequence.</p>}
+                {forgeState === 'showing' && (
+                  <div className="w-full">
+                    <p className="font-bold text-orange-600 mb-2 flex items-center justify-center gap-2"><BrainCircuit className="w-5 h-5 animate-pulse" /> Memorize This!</p>
+                    <div className="flex justify-center gap-2">{sequence.map((colorId, i) => <div key={i} className={`w-8 h-8 rounded-full ${forgeColors[colorId].bg} shadow-sm border border-black/10`} />)}</div>
+                  </div>
+                )}
+                {forgeState === 'playing' && (
+                  <div>
+                    <p className="font-bold text-indigo-600 mb-2">Your Turn! Repeat it.</p>
+                    <div className="flex justify-center gap-2 h-8">{playerSequence.map((colorId, i) => <div key={i} className={`w-6 h-6 rounded-full ${forgeColors[colorId].bg} opacity-50`} />)}</div>
+                  </div>
+                )}
+                {forgeState === 'failed' && <p className="font-bold text-red-500 flex items-center justify-center gap-2"><AlertCircle className="w-5 h-5" /> Incorrect Pattern!</p>}
+                {forgeState === 'won' && <p className="font-bold text-green-500 flex items-center justify-center gap-2"><Sparkles className="w-5 h-5" /> Success! +150</p>}
+              </div>
+              {forgeState === 'idle' ? (
+                <button onClick={startForge} className="w-full bg-slate-800 text-white py-3 rounded-xl font-bold hover:bg-slate-700 active:scale-[0.98] transition-all">Start Forge</button>
+              ) : (
+                <div className="grid grid-cols-4 gap-2">
+                  {forgeColors.map(c => <button key={c.id} disabled={forgeState !== 'playing'} onClick={() => handleForgeClick(c.id)} className={`h-14 rounded-xl ${c.bg} ${c.hover} active:scale-95 transition-all shadow-sm border-b-4 border-black/20 disabled:opacity-50`} />)}
+                </div>
+              )}
+            </div>
+
+            {/* Game 1: The Lockpicker */}
+            <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
+              <div className="flex justify-between items-start mb-4">
+                <div>
+                  <h3 className="font-bold text-lg flex items-center gap-2 text-slate-800"><Key className="w-5 h-5 text-amber-500" /> The Lockpicker</h3>
+                  <p className="text-sm text-slate-500">Stop the slider in the green zone!</p>
+                </div>
+                <span className="bg-amber-100 text-amber-700 text-xs font-bold px-2 py-1 rounded-md">+100</span>
+              </div>
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 mb-4 text-center">
+                {lockState === 'idle' && <p className="font-medium text-slate-600">Ready your reflexes.</p>}
+                {lockState === 'failed' && <p className="font-bold text-red-500">Missed! Trying again...</p>}
+                {lockState === 'won' && <p className="font-bold text-green-500 flex items-center justify-center gap-2"><Unlock className="w-5 h-5" /> Picked! +100</p>}
+                {lockState === 'playing' && <p className="font-bold text-amber-600">Click to pick!</p>}
+              </div>
+              <div className="relative h-10 bg-slate-800 rounded-full overflow-hidden mb-4 border-2 border-slate-700">
+                <div className="absolute top-0 h-full bg-green-500/40" style={{ left: `${sweetSpot.start}%`, width: `${sweetSpot.end - sweetSpot.start}%` }} />
+                <div className="absolute top-0 h-full bg-green-400 border-x-2 border-green-300" style={{ left: `${sweetSpot.start + 5}%`, width: `${(sweetSpot.end - sweetSpot.start) - 10}%` }} />
+                <div className="absolute top-0 h-full w-4 bg-white rounded-full shadow-[0_0_10px_white] transition-none" style={{ left: `calc(${sliderData.pos}% - 8px)` }} />
+              </div>
+              {lockState === 'idle' ? (
+                <button onClick={startLockpicker} className="w-full bg-amber-500 text-white py-3 rounded-xl font-bold hover:bg-amber-600 active:scale-[0.98] transition-all">Start Picking</button>
+              ) : (
+                <button onClick={handlePickLock} disabled={lockState !== 'playing'} className="w-full bg-slate-800 text-white py-3 rounded-xl font-bold hover:bg-slate-700 active:scale-[0.98] transition-all disabled:opacity-50">PICK LOCK</button>
+              )}
+            </div>
+
+            {/* Game 2: The Rune Translator */}
+            <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
+              <div className="flex justify-between items-start mb-4">
+                <div>
+                  <h3 className="font-bold text-lg flex items-center gap-2 text-slate-800"><Languages className="w-5 h-5 text-purple-500" /> Rune Translator</h3>
+                  <p className="text-sm text-slate-500">Unscramble the gaming word.</p>
+                </div>
+                <span className="bg-purple-100 text-purple-700 text-xs font-bold px-2 py-1 rounded-md">+50</span>
+              </div>
+              <div className="bg-purple-50 border border-purple-100 rounded-xl p-4 mb-4 text-center min-h-[100px] flex flex-col justify-center">
+                {runeState === 'idle' && <p className="font-medium text-slate-600">Reveal the hidden word.</p>}
+                {runeState === 'failed' && <p className="font-bold text-red-500">Incorrect! Try again.</p>}
+                {runeState === 'won' && <p className="font-bold text-green-500 flex items-center justify-center gap-2"><Sparkles className="w-5 h-5" /> Translated! +50</p>}
+                {(runeState === 'playing' || runeState === 'failed') && (
+                  <div>
+                    <p className="text-xs font-bold text-purple-400 uppercase tracking-widest mb-1">Scrambled Word</p>
+                    <p className="text-2xl font-black text-purple-700 tracking-widest">{scrambledWord}</p>
+                  </div>
+                )}
+              </div>
+              {runeState === 'idle' || runeState === 'won' ? (
+                <button onClick={startRuneGame} className="w-full bg-purple-600 text-white py-3 rounded-xl font-bold hover:bg-purple-700 active:scale-[0.98] transition-all">Translate Rune</button>
+              ) : (
+                <form onSubmit={handleRuneSubmit} className="flex gap-2">
+                  <input type="text" value={userGuess} onChange={(e) => setUserGuess(e.target.value.toUpperCase())} placeholder="Enter word..." className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 outline-none focus:border-purple-500 font-bold uppercase tracking-wide" />
+                  <button type="submit" className="bg-purple-600 text-white px-6 rounded-xl font-bold hover:bg-purple-700 active:scale-95 transition-all"><Type className="w-5 h-5" /></button>
+                </form>
+              )}
+            </div>
+
+          </div>
+        )}
+
+        {/* CHALLENGES TAB */}
+        {activeTab === 'challenges' && (
+          <div className="animate-in fade-in slide-in-from-bottom-4 duration-500 space-y-6">
+
+            {/* Challenge 4: LIVE PvP Gladiator's Arena */}
+            <div className="bg-gradient-to-b from-stone-800 to-stone-950 p-6 rounded-3xl shadow-xl border border-stone-700 text-white">
+              <div className="flex justify-between items-start mb-6">
+                <div>
+                  <h3 className="font-black text-xl flex items-center gap-2 text-stone-300">
+                    <Skull className="w-6 h-6" /> Live PvP Arena
+                  </h3>
+                  <p className="text-sm text-stone-400 mt-1">Battle other real players live!</p>
+                </div>
+                <span className="bg-stone-500/20 text-stone-300 border border-stone-500/30 text-xs font-bold px-3 py-1.5 rounded-md">+1,000</span>
+              </div>
+
+              {!currentBattle ? (
+                <div>
+                  <div className="bg-black/40 rounded-xl p-3 mb-4">
+                    <p className="text-stone-300 font-bold text-sm text-center mb-2">Select an Opponent:</p>
+                    <div className="max-h-48 overflow-y-auto space-y-2 pr-2">
+                      {leaderboard.filter(p => p.username !== loggedInProfile).map(p => {
+                         const isBusy = busyPlayers.has(p.username);
+                         return (
+                           <div key={p.username} className="flex justify-between items-center bg-stone-800 border border-stone-700 p-2 rounded-xl">
+                             <div className="flex items-center gap-2">
+                                <div className={`w-8 h-8 rounded-lg flex items-center justify-center text-white ${p.avatar.color}`}>
+                                   {renderAvatarIcon(p.avatar.icon, "w-4 h-4")}
+                                </div>
+                                <div>
+                                  <span className="font-bold text-stone-300 block leading-tight">{p.username}</span>
+                                  {isBusy && <span className="text-[9px] text-red-400 uppercase tracking-widest">In Battle</span>}
+                                </div>
+                             </div>
+                             <button 
+                                disabled={isBusy}
+                                onClick={() => challengePlayer(p.username)} 
+                                className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all ${isBusy ? 'bg-stone-700 text-stone-500' : 'bg-red-600 hover:bg-red-500 active:scale-95 text-white'}`}
+                             >
+                                CHALLENGE
+                             </button>
+                           </div>
+                         )
+                      })}
+                      {leaderboard.filter(p => p.username !== loggedInProfile).length === 0 && (
+                         <div className="text-center p-4">
+                            <p className="text-stone-400 text-sm">No other players online yet.</p>
+                         </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : currentBattle.status === 'pending' ? (
+                <div className="text-center bg-black/40 border border-white/5 rounded-xl p-6">
+                  {currentBattle.p1 === loggedInProfile ? (
+                    <div>
+                      <Loader2 className="w-8 h-8 text-stone-400 animate-spin mx-auto mb-3" />
+                      <p className="text-stone-300 font-bold mb-4">Waiting for {currentBattle.p2} to accept...</p>
+                      <button onClick={cancelOrLeaveBattle} className="bg-red-600/20 text-red-400 hover:bg-red-600/30 px-4 py-2 rounded-lg font-bold text-sm">Cancel Challenge</button>
+                    </div>
+                  ) : (
+                    <div>
+                      <AlertCircle className="w-8 h-8 text-red-500 animate-pulse mx-auto mb-3" />
+                      <p className="text-stone-100 font-black mb-4 text-lg">{currentBattle.p1} challenged you to a battle!</p>
+                      <div className="flex justify-center gap-3">
+                        <button onClick={acceptChallenge} className="bg-green-600 hover:bg-green-500 text-white px-6 py-2 rounded-lg font-black shadow-[0_0_15px_rgba(22,163,74,0.4)]">ACCEPT</button>
+                        <button onClick={cancelOrLeaveBattle} className="bg-stone-700 hover:bg-stone-600 text-white px-6 py-2 rounded-lg font-bold">DECLINE</button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="flex justify-between items-center mb-2">
+                    <p className={`font-black text-sm uppercase tracking-widest ${currentBattle.turn === 'p1' && currentBattle.p1 === loggedInProfile || currentBattle.turn === 'p2' && currentBattle.p2 === loggedInProfile ? 'text-green-400 animate-pulse' : 'text-stone-500'}`}>
+                      {currentBattle.turn === 'p1' && currentBattle.p1 === loggedInProfile || currentBattle.turn === 'p2' && currentBattle.p2 === loggedInProfile ? 'YOUR TURN' : "OPPONENT'S TURN"}
+                    </p>
+                    {currentBattle.status === 'finished' && (
+                      <button onClick={cancelOrLeaveBattle} className="bg-red-600 text-white px-3 py-1 rounded-md text-xs font-bold hover:bg-red-500"><X className="w-4 h-4 inline" /> Leave Arena</button>
+                    )}
+                  </div>
+
+                  <div>
+                     <div className="flex justify-between text-xs font-bold text-red-400 mb-1 uppercase tracking-widest">
+                        <span>{currentBattle.p1 === loggedInProfile ? currentBattle.p2 : currentBattle.p1}</span>
+                        <span>{currentBattle.p1 === loggedInProfile ? currentBattle.p2Hp : currentBattle.p1Hp} HP</span>
+                     </div>
+                     <div className="h-4 bg-black/50 rounded-full overflow-hidden border border-white/10">
+                        <div className="h-full bg-red-500 transition-all duration-300" style={{ width: `${currentBattle.p1 === loggedInProfile ? currentBattle.p2Hp : currentBattle.p1Hp}%` }} />
+                     </div>
+                  </div>
+
+                  <div className="bg-black/40 border border-white/5 rounded-xl p-4 text-center h-[80px] flex items-center justify-center">
+                     <p className={`font-bold ${currentBattle.status === 'finished' ? 'text-green-400' : 'text-stone-300'}`}>
+                       {currentBattle.log}
+                     </p>
+                  </div>
+
+                  <div>
+                     <div className="flex justify-between text-xs font-bold text-green-400 mb-1 uppercase tracking-widest">
+                        <span>You</span>
+                        <span>{currentBattle.p1 === loggedInProfile ? currentBattle.p1Hp : currentBattle.p2Hp} HP</span>
+                     </div>
+                     <div className="h-4 bg-black/50 rounded-full overflow-hidden border border-white/10">
+                        <div className="h-full bg-green-500 transition-all duration-300" style={{ width: `${currentBattle.p1 === loggedInProfile ? currentBattle.p1Hp : currentBattle.p2Hp}%` }} />
+                     </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 mt-4">
+                     <button
+                        disabled={currentBattle.status !== 'active' || (currentBattle.p1 === loggedInProfile && currentBattle.turn !== 'p1') || (currentBattle.p2 === loggedInProfile && currentBattle.turn !== 'p2')}
+                        onClick={() => handlePvPAction('attack')}
+                        className="bg-stone-700 hover:bg-stone-600 disabled:opacity-50 active:scale-95 py-3 rounded-xl flex flex-col items-center justify-center gap-1 transition-all border-b-4 border-stone-900 active:border-b-0 active:translate-y-1"
+                     >
+                        <Swords className="w-5 h-5 text-stone-300" />
+                        <span className="text-[10px] font-black uppercase">Attack</span>
+                     </button>
+                     <button
+                        disabled={currentBattle.status !== 'active' || (currentBattle.p1 === loggedInProfile && currentBattle.turn !== 'p1') || (currentBattle.p2 === loggedInProfile && currentBattle.turn !== 'p2')}
+                        onClick={() => handlePvPAction('heavy')}
+                        className="bg-orange-700 hover:bg-orange-600 disabled:opacity-50 active:scale-95 py-3 rounded-xl flex flex-col items-center justify-center gap-1 transition-all border-b-4 border-orange-900 active:border-b-0 active:translate-y-1"
+                     >
+                        <Activity className="w-5 h-5 text-orange-300" />
+                        <span className="text-[10px] font-black uppercase">Heavy</span>
+                     </button>
+                     <button
+                        disabled={currentBattle.status !== 'active' || (currentBattle.p1 === loggedInProfile && currentBattle.turn !== 'p1') || (currentBattle.p2 === loggedInProfile && currentBattle.turn !== 'p2')}
+                        onClick={() => handlePvPAction('heal')}
+                        className="bg-green-700 hover:bg-green-600 disabled:opacity-50 active:scale-95 py-3 rounded-xl flex flex-col items-center justify-center gap-1 transition-all border-b-4 border-green-900 active:border-b-0 active:translate-y-1"
+                     >
+                        <HeartPulse className="w-5 h-5 text-green-300" />
+                        <span className="text-[10px] font-black uppercase">Heal</span>
+                     </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Challenge 3: The Dragon's Breath */}
+            <div className="bg-gradient-to-b from-orange-950 to-red-950 p-6 rounded-3xl shadow-xl border border-red-900 text-white">
+              <div className="flex justify-between items-start mb-6">
+                <div>
+                  <h3 className="font-black text-xl flex items-center gap-2 text-orange-500">
+                    <Flame className="w-6 h-6" /> Dragon's Breath
+                  </h3>
+                  <p className="text-sm text-orange-200 mt-1">Mash DEFEND to survive infinite fire!</p>
+                </div>
+                <span className="bg-orange-500/20 text-orange-300 border border-orange-500/30 text-xs font-bold px-3 py-1.5 rounded-md">+100 / 10s</span>
+              </div>
+
+              <div className="flex justify-between bg-black/40 rounded-xl p-3 mb-6 border border-white/5">
+                <div className="flex items-center gap-2 text-amber-400 font-bold">
+                  <Timer className="w-5 h-5" /><span>{survivalTime}s Survived</span>
+                </div>
+                <div className="flex items-center gap-2 text-blue-400 font-bold">
+                  <Shield className="w-5 h-5" /><span>Shield Intact</span>
+                </div>
+              </div>
+
+              {dragonState === 'idle' ? (
+                <div className="text-center min-h-[150px] flex items-center justify-center">
+                  <button onClick={startDragon} className="w-full bg-orange-600 text-white py-4 rounded-2xl font-black hover:bg-orange-500 active:scale-[0.98] transition-all text-xl shadow-[0_0_15px_rgba(234,88,12,0.5)]">
+                    ENTER THE FIRE
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-6">
+                  {/* Shield Health Bar */}
+                  <div className="relative h-12 bg-red-950 border-4 border-slate-800 rounded-xl overflow-hidden shadow-[inset_0_0_20px_rgba(0,0,0,0.8)]">
+                     <div 
+                        className={`h-full transition-all duration-75 ${shieldHealth > 30 ? 'bg-blue-500' : 'bg-red-500'}`} 
+                        style={{ width: `${shieldHealth}%` }}
+                     />
+                     <div className="absolute inset-0 flex items-center justify-center font-black text-white mix-blend-overlay text-xl opacity-50 tracking-widest">
+                       SHIELD POWER
+                     </div>
+                  </div>
+
+                  <button 
+                    onClick={handleDefend} 
+                    disabled={dragonState !== 'active'}
+                    className="w-full bg-blue-600 text-white py-6 rounded-2xl font-black active:bg-blue-400 active:scale-95 transition-all text-2xl shadow-[0_0_20px_rgba(37,99,235,0.6)] disabled:opacity-50 flex items-center justify-center gap-2"
+                  >
+                    <ShieldCheck className="w-8 h-8" /> MASH TO DEFEND!
+                  </button>
+
+                  <div className="text-center min-h-[30px]">
+                    {dragonState === 'lost' && <p className="text-red-500 font-bold text-lg">Your shield broke! You burned.</p>}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Challenge 1: Boss Battle (AI) */}
+            <div className="bg-gradient-to-b from-slate-800 to-slate-900 p-6 rounded-3xl shadow-xl border border-slate-700 text-white">
+              <div className="flex justify-between items-start mb-6">
+                <div>
+                  <h3 className="font-black text-xl flex items-center gap-2 text-red-400"><Ghost className="w-6 h-6" /> The Shadow King</h3>
+                  <p className="text-sm text-slate-400 mt-1">Click the target 15 times in 10 seconds!</p>
+                </div>
+                <span className="bg-red-500/20 text-red-300 border border-red-500/30 text-xs font-bold px-3 py-1.5 rounded-md">+1000</span>
+              </div>
+              <div className="flex justify-between bg-black/40 rounded-xl p-3 mb-6 border border-white/5">
+                <div className="flex items-center gap-2 text-amber-400 font-bold"><Timer className="w-5 h-5" /><span>{bossTime}s</span></div>
+                <div className="flex items-center gap-2 text-cyan-400 font-bold"><Swords className="w-5 h-5" /><span>{bossClicks} / 15 Hits</span></div>
+              </div>
+              <div className="bg-black/60 p-2 rounded-2xl border border-white/5 aspect-square max-w-[280px] mx-auto mb-6">
+                <div className="grid grid-cols-3 gap-2 h-full">
+                  {Array.from({length: 9}).map((_, i) => (
+                    <button key={i} disabled={bossState !== 'active'} onClick={() => handleBossClick(i)} className={`rounded-xl transition-all flex items-center justify-center ${bossPos === i && bossState === 'active' ? 'bg-red-500 hover:bg-red-400 active:scale-90 shadow-[0_0_15px_rgba(239,68,68,0.6)] cursor-crosshair' : 'bg-white/5 cursor-default'}`}>
+                      {bossPos === i && bossState === 'active' && <Ghost className="w-10 h-10 text-white animate-pulse" />}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="text-center min-h-[50px]">
+                {bossState === 'idle' && <button onClick={startBoss} className="w-full bg-red-600 text-white py-3 rounded-xl font-bold hover:bg-red-500 active:scale-[0.98] transition-all text-lg shadow-[0_0_10px_rgba(220,38,38,0.4)]">Engage Boss</button>}
+                {bossState === 'active' && <p className="text-red-400 font-bold animate-pulse text-lg">Attack!</p>}
+                {bossState === 'lost' && <p className="text-slate-400 font-bold text-lg">You were too slow. Try again.</p>}
+                {bossState === 'won' && <p className="text-green-400 font-bold text-lg flex items-center justify-center gap-2"><Trophy className="w-5 h-5" /> Boss Defeated! +1000</p>}
+              </div>
+            </div>
+
+            {/* Challenge 2: The Illusionist's Cards */}
+            <div className="bg-gradient-to-b from-indigo-900 to-slate-900 p-6 rounded-3xl shadow-xl border border-indigo-700 text-white">
+              <div className="flex justify-between items-start mb-6">
+                <div>
+                  <h3 className="font-black text-xl flex items-center gap-2 text-indigo-300"><Sparkles className="w-6 h-6" /> The Illusionist</h3>
+                  <p className="text-sm text-indigo-200 mt-1">Match all 4 pairs before time runs out!</p>
+                </div>
+                <span className="bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 text-xs font-bold px-3 py-1.5 rounded-md">+600</span>
+              </div>
+              <div className="flex justify-between bg-black/40 rounded-xl p-3 mb-6 border border-white/5">
+                <div className="flex items-center gap-2 text-amber-400 font-bold"><Timer className="w-5 h-5" /><span>{cardTime}s</span></div>
+              </div>
+              {cardState === 'idle' ? (
+                 <div className="text-center min-h-[200px] flex items-center justify-center">
+                    <button onClick={startCards} className="w-full bg-indigo-600 text-white py-3 rounded-xl font-bold hover:bg-indigo-500 active:scale-[0.98] transition-all text-lg shadow-[0_0_10px_rgba(79,70,229,0.4)]">Draw Cards</button>
+                 </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-4 gap-2 mb-6">
+                    {cards.map((card, idx) => (
+                      <button key={card.id} onClick={() => handleCardClick(idx)} disabled={cardState !== 'playing'} className={`aspect-square rounded-xl flex items-center justify-center transition-all duration-300 transform perspective-1000 ${card.revealed || card.matched ? 'bg-indigo-950 border border-indigo-500 rotate-y-180 shadow-[0_0_10px_rgba(99,102,241,0.2)]' : 'bg-indigo-500 hover:bg-indigo-400 border-b-4 border-indigo-700 active:border-b-0 active:translate-y-1'}`}>
+                        {(card.revealed || card.matched) && getCardIcon(card.symbol)}
+                        {!(card.revealed || card.matched) && <Sparkles className="w-6 h-6 text-indigo-200 opacity-50" />}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="text-center min-h-[30px]">
+                    {cardState === 'lost' && <p className="text-slate-400 font-bold text-lg">Time's up! The illusionist wins.</p>}
+                    {cardState === 'won' && <p className="text-green-400 font-bold text-lg flex items-center justify-center gap-2"><Trophy className="w-5 h-5" /> Magic Beaten! +600</p>}
+                  </div>
+                </>
+              )}
+            </div>
+
+          </div>
+        )}
+
+      </main>
+
+      {/* Bottom Navigation */}
+      <nav className="fixed bottom-0 left-0 w-full bg-white border-t border-slate-200 pb-safe z-50">
+        <div className="max-w-md mx-auto flex">
+          <button onClick={() => setActiveTab('home')} className={`flex-1 py-3 flex flex-col items-center gap-1 transition-colors ${activeTab === 'home' ? 'text-indigo-600' : 'text-slate-400 hover:text-slate-600'}`}>
+            <Home className={`w-5 h-5 ${activeTab === 'home' ? 'fill-indigo-100' : ''}`} /><span className="text-[9px] font-bold uppercase tracking-wider">Home</span>
+          </button>
+          <button onClick={() => setActiveTab('games')} className={`flex-1 py-3 flex flex-col items-center gap-1 transition-colors ${activeTab === 'games' ? 'text-indigo-600' : 'text-slate-400 hover:text-slate-600'}`}>
+            <Gamepad2 className={`w-5 h-5 ${activeTab === 'games' ? 'fill-indigo-100' : ''}`} /><span className="text-[9px] font-bold uppercase tracking-wider">Games</span>
+          </button>
+          <button onClick={() => setActiveTab('challenges')} className={`flex-1 py-3 flex flex-col items-center gap-1 transition-colors ${activeTab === 'challenges' ? 'text-red-500' : 'text-slate-400 hover:text-slate-600'}`}>
+            <Swords className={`w-5 h-5 ${activeTab === 'challenges' ? 'fill-red-100' : ''}`} /><span className="text-[9px] font-bold uppercase tracking-wider">Bosses</span>
+          </button>
+          <button onClick={() => setActiveTab('leaderboard')} className={`flex-1 py-3 flex flex-col items-center gap-1 transition-colors ${activeTab === 'leaderboard' ? 'text-yellow-500' : 'text-slate-400 hover:text-slate-600'}`}>
+            <BarChart3 className={`w-5 h-5 ${activeTab === 'leaderboard' ? 'fill-yellow-100' : ''}`} /><span className="text-[9px] font-bold uppercase tracking-wider">Rankings</span>
+          </button>
+          <button onClick={() => setActiveTab('profile')} className={`flex-1 py-3 flex flex-col items-center gap-1 transition-colors ${activeTab === 'profile' ? 'text-indigo-600' : 'text-slate-400 hover:text-slate-600'}`}>
+            <User className={`w-5 h-5 ${activeTab === 'profile' ? 'fill-indigo-100' : ''}`} /><span className="text-[9px] font-bold uppercase tracking-wider">Profile</span>
+          </button>
+        </div>
+      </nav>
+    </div>
+  );
+}
